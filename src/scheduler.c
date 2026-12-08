@@ -187,6 +187,9 @@ static zend_always_inline php_parallel_runtime_t *php_parallel_scheduler_setup(p
 
 	TSRMLS_CACHE_UPDATE();
 
+	/* Worker threads do not run php_module_startup(), so initialize locale CG fields. */
+	zend_update_current_locale();
+
 	// Descendants share the root's output mutex and worker count through startup and shutdown.
 	PARALLEL_G(output) = runtime->parent.output;
 
