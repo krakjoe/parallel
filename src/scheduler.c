@@ -667,12 +667,30 @@ _php_parallel_thread_exit:
 	return NULL;
 }
 
+static const char *php_parallel_strerror(int errnum, char *buf, size_t buflen)
+{
+#ifdef _WIN32
+	if (strerror_s(buf, buflen, errnum) != 0) {
+		snprintf(buf, buflen, "error %d", errnum);
+	}
+	return buf;
+#elif defined(__GLIBC__) && defined(__USE_GNU)
+	return strerror_r(errnum, buf, buflen);
+#else
+	if (strerror_r(errnum, buf, buflen) != 0) {
+		snprintf(buf, buflen, "error %d", errnum);
+	}
+	return buf;
+#endif
+}
+
 // Creates a monitor for the `runtime` and spawns a new thread. After spawning
 // blocks until the newly created thread enters either the ready or the failure
 // state. Throws a userland exception in case the thread creation failed.
 void php_parallel_scheduler_start(php_parallel_runtime_t *runtime, zend_string *bootstrap)
 {
 	uint32_t state = SUCCESS;
+	int      rc;
 
 	if (bootstrap) {
 		runtime->bootstrap = php_parallel_copy_string_interned(bootstrap);
@@ -681,9 +699,12 @@ void php_parallel_scheduler_start(php_parallel_runtime_t *runtime, zend_string *
 	runtime->monitor = php_parallel_monitor_create();
 
 	atomic_fetch_add(&runtime->parent.output->workers, 1);
-	if (pthread_create(&runtime->thread, NULL, php_parallel_thread, runtime) != SUCCESS) {
+	if ((rc = pthread_create(&runtime->thread, NULL, php_parallel_thread, runtime)) != SUCCESS) {
+		char errbuf[128];
+
 		atomic_fetch_sub(&runtime->parent.output->workers, 1);
-		php_parallel_exception_ex(php_parallel_runtime_error_ce, "cannot create thread %s", strerror(errno));
+		php_parallel_exception_ex(php_parallel_runtime_error_ce, "cannot create thread %s",
+		                          php_parallel_strerror(rc, errbuf, sizeof(errbuf)));
 		// No thread was created, so cleanup must not join it.
 		php_parallel_monitor_set(runtime->monitor, PHP_PARALLEL_FAILURE | PHP_PARALLEL_CLOSED);
 		php_parallel_scheduler_stop(runtime);
