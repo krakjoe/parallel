@@ -22,7 +22,7 @@
 
 php_parallel_monitor_t *php_parallel_monitor_create(void)
 {
-	php_parallel_monitor_t *monitor = (php_parallel_monitor_t *)calloc(1, sizeof(php_parallel_monitor_t));
+	php_parallel_monitor_t *monitor = (php_parallel_monitor_t *)pecalloc(1, sizeof(php_parallel_monitor_t), 1);
 
 	php_parallel_mutex_init(&monitor->mutex, 1);
 	php_parallel_cond_init(&monitor->condition);
@@ -122,6 +122,6 @@ void php_parallel_monitor_destroy(php_parallel_monitor_t *monitor)
 	php_parallel_mutex_destroy(&monitor->mutex);
 	php_parallel_cond_destroy(&monitor->condition);
 
-	free(monitor);
+	pefree(monitor, 1);
 }
 #endif
