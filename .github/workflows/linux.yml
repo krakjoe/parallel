@@ -22,10 +22,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
+        version: ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6", "nightly"]
         build: ["gcov", "release"]
+        exclude:
+          - version: "nightly"
+            build: "gcov"
+    continue-on-error: ${{ matrix.version == 'nightly' }}
     runs-on: ubuntu-latest
-    name: Linux, PHP v${{ matrix.version }}, ${{ matrix.build }}
+    name: Linux, PHP ${{ matrix.version == 'nightly' && 'nightly' || format('v{0}', matrix.version) }}, ${{ matrix.build }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
