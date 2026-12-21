@@ -422,6 +422,10 @@ static zend_always_inline bool php_parallel_scheduler_pop(php_parallel_runtime_t
 
 	php_parallel_scheduler_future = Z_PTR(head->frame->This);
 
+	if (php_parallel_scheduler_future) {
+		php_parallel_scheduler_future->handle = NULL;
+	}
+
 	zend_llist_del_element(&runtime->schedule, head, php_parallel_scheduler_list_delete);
 
 	return 1;
@@ -540,6 +544,7 @@ static void php_parallel_scheduler_killed(void *scheduled)
 	php_parallel_future_t      *future = Z_PTR(el->frame->This);
 
 	if (future) {
+		future->handle = NULL;
 		php_parallel_monitor_set(future->monitor, PHP_PARALLEL_READY | PHP_PARALLEL_KILLED);
 	}
 }
@@ -817,15 +822,18 @@ void php_parallel_scheduler_join(php_parallel_runtime_t *runtime, bool kill)
 
 bool php_parallel_scheduler_cancel(php_parallel_future_t *future)
 {
-	size_t in, out = 0;
+	size_t in = 0, out = 0;
 
 	php_parallel_monitor_lock(future->runtime->monitor);
 
-	in = zend_llist_count(&future->runtime->schedule);
+	if (future->handle) {
+		in = zend_llist_count(&future->runtime->schedule);
 
-	zend_llist_del_element(&future->runtime->schedule, future->handle, php_parallel_scheduler_list_delete);
+		zend_llist_del_element(&future->runtime->schedule, future->handle, php_parallel_scheduler_list_delete);
+		future->handle = NULL;
 
-	out = zend_llist_count(&future->runtime->schedule);
+		out = zend_llist_count(&future->runtime->schedule);
+	}
 
 	php_parallel_monitor_unlock(future->runtime->monitor);
 

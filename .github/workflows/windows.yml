@@ -19,6 +19,7 @@ on:
 jobs:
   get-extension-matrix:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.extension-matrix.outputs.matrix }}
     steps:
@@ -34,6 +35,7 @@ jobs:
   build:
     needs: get-extension-matrix
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix: ${{fromJson(needs.get-extension-matrix.outputs.matrix)}}
@@ -54,6 +56,7 @@ jobs:
           test-opcache-mode: both
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: build
     if: ${{ github.event_name == 'release' }}
     permissions:
