@@ -255,7 +255,6 @@ static zend_always_inline HashTable *php_parallel_copy_hash_persistent_inline(
 
 		if (p->key) {
 			p->key = php_parallel_copy_string_interned(p->key);
-			ht->u.flags &= ~HASH_FLAG_STATIC_KEYS;
 		} else if ((zend_long)p->h >= (zend_long)ht->nNextFreeElement) {
 			ht->nNextFreeElement = p->h + 1;
 		}
