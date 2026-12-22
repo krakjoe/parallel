@@ -171,9 +171,11 @@ static zend_always_inline zend_long php_parallel_copy_resource_ctor(zend_resourc
 	return -1;
 }
 
-static zend_always_inline HashTable *php_parallel_copy_hash_persistent_inline(
-    HashTable *source, zend_string *(*php_parallel_copy_string_func)(zend_string *),
-    void *(*php_parallel_copy_memory_func)(void *source, zend_long size), php_parallel_copy_storage_t storage)
+static HashTable *php_parallel_copy_hash_persistent_inline(HashTable *source,
+                                                           zend_string *(*php_parallel_copy_string_func)(zend_string *),
+                                                           void *(*php_parallel_copy_memory_func)(void     *source,
+                                                                                                  zend_long size),
+                                                           php_parallel_copy_storage_t storage, HashTable **last_row)
 {
 	HashTable                   *ht;
 	uint32_t                     idx;
@@ -230,6 +232,8 @@ static zend_always_inline HashTable *php_parallel_copy_hash_persistent_inline(
 #if PHP_VERSION_ID >= 80200
 	// if array is packed, copy it as packed
 	if (HT_IS_PACKED(ht)) {
+		HashTable *row = NULL;
+
 		HT_SET_DATA_ADDR(ht, php_parallel_copy_memory_func(HT_GET_DATA_ADDR(source),
 		                                                   HT_PACKED_SIZE_EX(source->nTableSize, HT_MIN_MASK)));
 
@@ -240,6 +244,12 @@ static zend_always_inline HashTable *php_parallel_copy_hash_persistent_inline(
 				continue;
 
 			if (Z_OPT_REFCOUNTED_P(zv)) {
+				if (Z_TYPE_P(zv) == IS_ARRAY) {
+					ZVAL_ARR(zv,
+					         php_parallel_copy_hash_persistent_inline(Z_ARRVAL_P(zv), php_parallel_copy_string_func,
+					                                                  php_parallel_copy_memory_func, storage, &row));
+					continue;
+				}
 				php_parallel_copy_zval_persistent(zv, zv, php_parallel_copy_string_func, php_parallel_copy_memory_func,
 				                                  storage);
 			}
@@ -255,18 +265,40 @@ static zend_always_inline HashTable *php_parallel_copy_hash_persistent_inline(
 	HT_SET_DATA_ADDR(ht, php_parallel_copy_memory_func(HT_GET_DATA_ADDR(source), HT_SIZE(source)));
 
 	/* Keep per-key locking for wide arrays to avoid starving other threads. */
-	bool batch = ht->nNumUsed > 1 && ht->nNumUsed <= 64 &&
-	             Z_TYPE(ht->arData[0].val) != IS_UNDEF && ht->arData[0].key;
+	bool batch = ht->nNumUsed > 1 && ht->nNumUsed <= 64 && Z_TYPE(ht->arData[0].val) != IS_UNDEF && ht->arData[0].key;
 	if (batch) {
-		pthread_mutex_lock(&PCS(mutex));
+		HashTable *previous = last_row ? *last_row : NULL;
+		bool       locked = false;
+
 		for (idx = 0; idx < ht->nNumUsed; idx++) {
 			Bucket *p = ht->arData + idx;
 
-			if (Z_TYPE(p->val) != IS_UNDEF && p->key) {
-				p->key = php_parallel_copy_string_interned_locked(p->key);
+			if (Z_TYPE(p->val) == IS_UNDEF || !p->key) {
+				continue;
 			}
+
+			/* Reuse only keys already interned by this list's copy loop. */
+			if (!locked && previous && idx < previous->nNumUsed) {
+				Bucket *key = previous->arData + idx;
+				if (Z_TYPE(key->val) != IS_UNDEF && key->key && key->h == p->h &&
+				    zend_string_equals(key->key, p->key)) {
+					p->key = key->key;
+					continue;
+				}
+			}
+
+			if (!locked) {
+				pthread_mutex_lock(&PCS(mutex));
+				locked = true;
+			}
+			p->key = php_parallel_copy_string_interned_locked(p->key);
 		}
-		pthread_mutex_unlock(&PCS(mutex));
+		if (locked) {
+			pthread_mutex_unlock(&PCS(mutex));
+		}
+		if (last_row) {
+			*last_row = ht;
+		}
 	}
 
 	/* Copying values can recursively intern strings. */
@@ -385,7 +417,7 @@ HashTable *php_parallel_copy_hash_ctor(HashTable *source, bool persistent)
 	if (persistent) {
 		return php_parallel_copy_hash_persistent_inline(source, php_parallel_copy_string_persistent,
 		                                                php_parallel_copy_mem_persistent,
-		                                                PHP_PARALLEL_COPY_STORAGE_PERSISTENT);
+		                                                PHP_PARALLEL_COPY_STORAGE_PERSISTENT, NULL);
 	}
 	return php_parallel_copy_hash_thread(source);
 }
@@ -396,7 +428,7 @@ HashTable *php_parallel_copy_hash_persistent(HashTable *source,
                                              php_parallel_copy_storage_t storage)
 {
 	return php_parallel_copy_hash_persistent_inline(source, php_parallel_copy_string_func,
-	                                                php_parallel_copy_memory_func, storage);
+	                                                php_parallel_copy_memory_func, storage, NULL);
 }
 
 void php_parallel_copy_hash_dtor(HashTable *table, bool persistent)
