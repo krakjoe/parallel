@@ -10,13 +10,14 @@ if (!extension_loaded('parallel') || !memory_get_usage()) {
 <?php
 $runtime = new parallel\Runtime();
 $task = static function (int $i): int {
-    return array_sum([$i]) + array_sum([$i]) + array_sum([$i]) + array_sum([$i]);
+    return array_sum([$i]) + array_sum([$i]) + array_sum([$i]) + array_sum([$i])
+        + array_sum([$i]) + array_sum([$i]) + array_sum([$i]) + array_sum([$i]);
 };
 $usage = static fn() => memory_get_usage();
 for ($batch = 0; $batch < 2; ++$batch) {
     for ($i = 0; $i < 4096; ++$i) {
         $future = $runtime->run($task, [$i]);
-        if ($future->value() !== 4 * $i) {
+        if ($future->value() !== 8 * $i) {
             throw new Exception('unexpected result');
         }
     }
