@@ -103,6 +103,8 @@ void              php_parallel_copy_zval_dtor(zval *zv);
 
 zend_class_entry *php_parallel_copy_scope(zend_class_entry *);
 
+void              php_parallel_copy_closure_init_run_time_cache(zend_op_array *function);
+
 typedef struct _php_parallel_copy_context_t {
 	php_parallel_copy_direction_t direction;
 	HashTable                     copied;

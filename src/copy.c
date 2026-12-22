@@ -280,7 +280,6 @@ static zend_always_inline HashTable *php_parallel_copy_hash_persistent_inline(
 			if (!batch) {
 				p->key = php_parallel_copy_string_interned(p->key);
 			}
-			ht->u.flags &= ~HASH_FLAG_STATIC_KEYS;
 		} else if ((zend_long)p->h >= (zend_long)ht->nNextFreeElement) {
 			ht->nNextFreeElement = p->h + 1;
 		}
@@ -513,7 +512,7 @@ static zend_always_inline zend_object *php_parallel_copy_closure_persistent(zend
 	return &copy->std;
 }
 
-static zend_always_inline void php_parallel_copy_closure_init_run_time_cache(zend_op_array *function)
+void php_parallel_copy_closure_init_run_time_cache(zend_op_array *function)
 {
 	void *rtc;
 
