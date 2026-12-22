@@ -64,11 +64,9 @@ static zend_always_inline zend_string *php_parallel_copy_string_ex(zend_string *
 	return dest;
 }
 
-zend_string *php_parallel_copy_string_interned(zend_string *source)
+static zend_always_inline zend_string *php_parallel_copy_string_interned_locked(zend_string *source)
 {
 	zend_string *dest;
-
-	pthread_mutex_lock(&PCS(mutex));
 
 	if (!(dest = zend_hash_find_ptr(&PCS(table), source))) {
 
@@ -81,6 +79,15 @@ zend_string *php_parallel_copy_string_interned(zend_string *source)
 		zend_hash_add_ptr(&PCS(table), dest, dest);
 	}
 
+	return dest;
+}
+
+zend_string *php_parallel_copy_string_interned(zend_string *source)
+{
+	zend_string *dest;
+
+	pthread_mutex_lock(&PCS(mutex));
+	dest = php_parallel_copy_string_interned_locked(source);
 	pthread_mutex_unlock(&PCS(mutex));
 
 	return dest;
@@ -247,6 +254,22 @@ static zend_always_inline HashTable *php_parallel_copy_hash_persistent_inline(
 
 	HT_SET_DATA_ADDR(ht, php_parallel_copy_memory_func(HT_GET_DATA_ADDR(source), HT_SIZE(source)));
 
+	/* Keep per-key locking for wide arrays to avoid starving other threads. */
+	bool batch = ht->nNumUsed > 1 && ht->nNumUsed <= 64 &&
+	             Z_TYPE(ht->arData[0].val) != IS_UNDEF && ht->arData[0].key;
+	if (batch) {
+		pthread_mutex_lock(&PCS(mutex));
+		for (idx = 0; idx < ht->nNumUsed; idx++) {
+			Bucket *p = ht->arData + idx;
+
+			if (Z_TYPE(p->val) != IS_UNDEF && p->key) {
+				p->key = php_parallel_copy_string_interned_locked(p->key);
+			}
+		}
+		pthread_mutex_unlock(&PCS(mutex));
+	}
+
+	/* Copying values can recursively intern strings. */
 	for (idx = 0; idx < ht->nNumUsed; idx++) {
 		Bucket *p = ht->arData + idx;
 
@@ -254,7 +277,9 @@ static zend_always_inline HashTable *php_parallel_copy_hash_persistent_inline(
 			continue;
 
 		if (p->key) {
-			p->key = php_parallel_copy_string_interned(p->key);
+			if (!batch) {
+				p->key = php_parallel_copy_string_interned(p->key);
+			}
 			ht->u.flags &= ~HASH_FLAG_STATIC_KEYS;
 		} else if ((zend_long)p->h >= (zend_long)ht->nNextFreeElement) {
 			ht->nNextFreeElement = p->h + 1;
