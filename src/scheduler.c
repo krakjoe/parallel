@@ -309,7 +309,7 @@ bool php_parallel_scheduler_busy(php_parallel_runtime_t *runtime)
 	return busy;
 }
 
-static void php_parallel_scheduler_pull(zend_function *function)
+static void php_parallel_scheduler_pull(zend_function *function, bool task)
 {
 	if (function->op_array.static_variables) {
 		HashTable *statics = function->op_array.static_variables;
@@ -327,18 +327,24 @@ static void php_parallel_scheduler_pull(zend_function *function)
 		}
 	}
 
+	/* A task gets a fresh op_array on each submission. Letting the VM allocate
+	 * its cache in the request arena retains it until the Runtime exits. */
+	if (task && function->op_array.cache_size) {
+		php_parallel_copy_closure_init_run_time_cache(&function->op_array);
+	} else {
 #if PHP_VERSION_ID < 80200
-	ZEND_MAP_PTR_NEW(function->op_array.run_time_cache);
+		ZEND_MAP_PTR_NEW(function->op_array.run_time_cache);
 #else
-	ZEND_MAP_PTR_INIT(function->op_array.run_time_cache, NULL);
+		ZEND_MAP_PTR_INIT(function->op_array.run_time_cache, NULL);
 #endif
+	}
 
 #if PHP_VERSION_ID >= 80100
 	if (function->op_array.num_dynamic_func_defs) {
 		uint32_t it = 0;
 
 		while (it < function->op_array.num_dynamic_func_defs) {
-			php_parallel_scheduler_pull((zend_function *)function->op_array.dynamic_func_defs[it]);
+			php_parallel_scheduler_pull((zend_function *)function->op_array.dynamic_func_defs[it], false);
 			it++;
 		}
 	}
@@ -399,7 +405,7 @@ static zend_always_inline bool php_parallel_scheduler_pop(php_parallel_runtime_t
 		el->frame->func->op_array.scope = scope;
 	}
 
-	php_parallel_scheduler_pull(el->frame->func);
+	php_parallel_scheduler_pull(el->frame->func, true);
 
 	if (ZEND_CALL_NUM_ARGS(head->frame)) {
 		zval *slot = (zval *)ZEND_CALL_ARG(head->frame, 1), *end = slot + ZEND_CALL_NUM_ARGS(head->frame);
@@ -524,6 +530,10 @@ static void php_parallel_scheduler_run(php_parallel_runtime_t *runtime, zend_exe
 		}
 
 		php_parallel_scheduler_clean(frame->func);
+		if (frame->func->op_array.cache_size) {
+			/* Before PHP 8.2 the allocation includes the map pointer slot. */
+			efree(ZEND_MAP_PTR(frame->func->op_array.run_time_cache));
+		}
 
 		pefree(frame->func, 1);
 
