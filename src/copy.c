@@ -299,7 +299,11 @@ static zend_always_inline HashTable *php_parallel_copy_hash_thread(HashTable *so
 		return ht;
 	}
 
+#if PHP_VERSION_ID >= 80200
+	HT_SET_DATA_ADDR(ht, emalloc(HT_IS_PACKED(ht) ? HT_PACKED_SIZE(ht) : HT_SIZE(ht)));
+#else
 	HT_SET_DATA_ADDR(ht, emalloc(HT_SIZE(ht)));
+#endif
 	memcpy(HT_GET_DATA_ADDR(ht), HT_GET_DATA_ADDR(source), HT_HASH_SIZE(ht->nTableMask));
 #if PHP_VERSION_ID >= 80200
 	if (HT_IS_PACKED(ht)) {
@@ -1052,14 +1056,22 @@ php_parallel_copy_context_t *php_parallel_copy_context_start(php_parallel_copy_d
 	return PCG(context);
 }
 
+static zend_always_inline zend_ulong php_parallel_copy_context_key(void *address)
+{
+	/* Mix higher bits into the aligned low bits without losing pointer identity. */
+	zend_ulong key = (zend_ulong)address;
+
+	return key ^ (key >> 8);
+}
+
 void *php_parallel_copy_context_find(php_parallel_copy_context_t *context, void *address)
 {
-	return zend_hash_index_find_ptr(&context->copied, (zend_ulong)address);
+	return zend_hash_index_find_ptr(&context->copied, php_parallel_copy_context_key(address));
 }
 
 void php_parallel_copy_context_insert(php_parallel_copy_context_t *context, void *address, void *assigned)
 {
-	zend_hash_index_update_ptr(&context->copied, (zend_ulong)address, assigned);
+	zend_hash_index_update_ptr(&context->copied, php_parallel_copy_context_key(address), assigned);
 }
 
 void php_parallel_copy_context_end(php_parallel_copy_context_t *context, php_parallel_copy_context_t *previous)
