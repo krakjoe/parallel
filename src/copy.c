@@ -23,6 +23,11 @@
 #include "php_network.h"
 #include "php_streams.h"
 
+#define PARALLEL_STRING_SLOTS (1u << 17)
+#define PARALLEL_STRING_MASK (PARALLEL_STRING_SLOTS - 1)
+#define PARALLEL_STRING_MAX_COUNT ((PARALLEL_STRING_SLOTS * 5) / 8)
+#define PARALLEL_STRING_MAX_INTERN_LEN 256
+
 TSRM_TLS struct {
 	HashTable                    scope;
 	zval                         unavailable;
@@ -30,8 +35,11 @@ TSRM_TLS struct {
 } php_parallel_copy_globals;
 
 static struct {
-	pthread_mutex_t mutex;
-	HashTable       table;
+	pthread_mutex_t   mutex;
+	atomic_uintptr_t *slots;
+	uint32_t          count;
+	atomic_uint       full;
+	HashTable         overflow;
 } php_parallel_copy_strings = {PTHREAD_MUTEX_INITIALIZER};
 
 zend_class_entry *php_parallel_copy_type_unavailable_ce;
@@ -64,21 +72,113 @@ static zend_always_inline zend_string *php_parallel_copy_string_ex(zend_string *
 	return dest;
 }
 
-zend_string *php_parallel_copy_string_interned(zend_string *source)
+static zend_always_inline uint32_t php_parallel_string_slot_index(zend_ulong h)
 {
+	/* Spread sequential DJBX33A hashes (e.g. "col_0", "col_1") to avoid linear-probing clusters. */
+#if SIZEOF_ZEND_LONG == 8
+	h ^= h >> 33;
+	h *= 0xff51afd7ed558ccdULL;
+	h ^= h >> 33;
+#else
+	h ^= h >> 16;
+	h *= 0x85ebca6bU;
+	h ^= h >> 13;
+#endif
+	return (uint32_t)h & PARALLEL_STRING_MASK;
+}
+
+static zend_always_inline zend_string *php_parallel_copy_string_new_interned(zend_string *source, zend_ulong h)
+{
+	zend_string *dest = php_parallel_copy_string_ex(source, 1);
+
+	ZSTR_H(dest) = h;
+	GC_SET_REFCOUNT(dest, 2);
+	GC_TYPE_INFO(dest) = IS_STRING | ((IS_STR_INTERNED | IS_STR_PERMANENT) << GC_FLAGS_SHIFT);
+
+	return dest;
+}
+
+static zend_always_inline zend_string *php_parallel_copy_string_table_find(zend_string *source, zend_ulong h)
+{
+	uint32_t idx = php_parallel_string_slot_index(h);
+
+	for (;;) {
+		zend_string *s = (zend_string *)atomic_load_explicit(&PCS(slots)[idx], memory_order_acquire);
+
+		if (!s) {
+			return NULL;
+		}
+
+		if (ZSTR_H(s) == h && zend_string_equals(s, source)) {
+			return s;
+		}
+
+		idx = (idx + 1) & PARALLEL_STRING_MASK;
+	}
+}
+
+static zend_string *php_parallel_copy_string_try_intern(zend_string *source)
+{
+	zend_ulong   h;
 	zend_string *dest;
+
+	if (!PCS(slots) || ZSTR_LEN(source) > PARALLEL_STRING_MAX_INTERN_LEN) {
+		return NULL;
+	}
+
+	h = zend_string_hash_val(source);
+
+	if ((dest = php_parallel_copy_string_table_find(source, h))) {
+		return dest;
+	}
+
+	if (atomic_load(&PCS(full))) {
+		return NULL;
+	}
 
 	pthread_mutex_lock(&PCS(mutex));
 
-	if (!(dest = zend_hash_find_ptr(&PCS(table), source))) {
+	if (!(dest = php_parallel_copy_string_table_find(source, h))) {
+		if (PCS(count) >= PARALLEL_STRING_MAX_COUNT) {
+			if (!atomic_load(&PCS(full))) {
+				atomic_fetch_add(&PCS(full), 1);
+			}
+		} else {
+			uint32_t idx = php_parallel_string_slot_index(h);
 
-		dest = php_parallel_copy_string_ex(source, 1);
+			dest = php_parallel_copy_string_new_interned(source, h);
 
-		zend_string_hash_val(dest);
+			while (atomic_load_explicit(&PCS(slots)[idx], memory_order_relaxed)) {
+				idx = (idx + 1) & PARALLEL_STRING_MASK;
+			}
 
-		GC_TYPE_INFO(dest) = IS_STRING | ((IS_STR_INTERNED | IS_STR_PERMANENT) << GC_FLAGS_SHIFT);
+			atomic_store_explicit(&PCS(slots)[idx], (uintptr_t)dest, memory_order_release);
+			PCS(count)++;
 
-		zend_hash_add_ptr(&PCS(table), dest, dest);
+			if (PCS(count) >= PARALLEL_STRING_MAX_COUNT) {
+				atomic_fetch_add(&PCS(full), 1);
+			}
+		}
+	}
+
+	pthread_mutex_unlock(&PCS(mutex));
+
+	return dest;
+}
+
+zend_string *php_parallel_copy_string_interned(zend_string *source)
+{
+	zend_string *dest = php_parallel_copy_string_try_intern(source);
+
+	if (dest) {
+		return dest;
+	}
+
+	pthread_mutex_lock(&PCS(mutex));
+
+	if (!(dest = zend_hash_find_ptr(&PCS(overflow), source))) {
+		dest = php_parallel_copy_string_new_interned(source, zend_string_hash_val(source));
+		zend_hash_add_ptr(&PCS(overflow), dest, dest);
 	}
 
 	pthread_mutex_unlock(&PCS(mutex));
@@ -100,7 +200,11 @@ static zend_always_inline void php_parallel_copy_string_dtor(zend_string *source
 static zend_always_inline zend_string *php_parallel_copy_string_ctor(zend_string *source, bool persistent)
 {
 	if (ZSTR_IS_INTERNED(source)) {
-		return php_parallel_copy_string_interned(source);
+		zend_string *dest = php_parallel_copy_string_try_intern(source);
+
+		if (dest) {
+			return dest;
+		}
 	}
 
 	return php_parallel_copy_string_ex(source, persistent);
@@ -254,7 +358,18 @@ static zend_always_inline HashTable *php_parallel_copy_hash_persistent_inline(
 			continue;
 
 		if (p->key) {
-			p->key = php_parallel_copy_string_interned(p->key);
+			if (storage == PHP_PARALLEL_COPY_STORAGE_CACHE_POOL) {
+				p->key = php_parallel_copy_string_interned(p->key);
+			} else {
+				zend_string *interned = php_parallel_copy_string_try_intern(p->key);
+
+				if (interned) {
+					p->key = interned;
+				} else {
+					p->key = php_parallel_copy_string_ex(p->key, 1);
+					ht->u.flags &= ~HASH_FLAG_STATIC_KEYS;
+				}
+			}
 		} else if ((zend_long)p->h >= (zend_long)ht->nNextFreeElement) {
 			ht->nNextFreeElement = p->h + 1;
 		}
@@ -1112,7 +1227,11 @@ PHP_RSHUTDOWN_FUNCTION(PARALLEL_COPY)
 
 PHP_MINIT_FUNCTION(PARALLEL_COPY_STRINGS)
 {
-	zend_hash_init(&PCS(table), 32, NULL, php_parallel_copy_string_free, 1);
+	zend_hash_init(&PCS(overflow), 32, NULL, php_parallel_copy_string_free, 1);
+
+	PCS(slots) = (atomic_uintptr_t *)calloc(PARALLEL_STRING_SLOTS, sizeof(atomic_uintptr_t));
+	PCS(count) = 0;
+	atomic_init(&PCS(full), PCS(slots) ? 0 : 1);
 
 	return SUCCESS;
 }
@@ -1138,7 +1257,17 @@ PHP_MINIT_FUNCTION(PARALLEL_COPY)
 
 static PHP_MSHUTDOWN_FUNCTION(PARALLEL_COPY_STRINGS)
 {
-	zend_hash_destroy(&PCS(table));
+	if (PCS(slots)) {
+		for (uint32_t i = 0; i < PARALLEL_STRING_SLOTS; i++) {
+			free((void *)atomic_load_explicit(&PCS(slots)[i], memory_order_relaxed));
+		}
+
+		free(PCS(slots));
+		PCS(slots) = NULL;
+	}
+
+	PCS(count) = 0;
+	zend_hash_destroy(&PCS(overflow));
 
 	return SUCCESS;
 }
