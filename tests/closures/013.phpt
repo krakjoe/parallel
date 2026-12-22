@@ -13,8 +13,11 @@ if (PHP_VERSION_ID < 80400) {
 <?php
 $f = tempnam(sys_get_temp_dir(), 'par_') . '.php';
 
-foreach (['FIRST', 'SECOND'] as $val) {
-	file_put_contents($f, "<?php return function() { return '$val'; };\n");
+// The last two versions differ only in the middle of a multi-buffer file.
+$padding = str_repeat(' ', 8192);
+foreach (['FIRST', 'SECOND', 'THIRD', 'FINAL'] as $i => $val) {
+	$pad = $i < 2 ? '' : $padding;
+	file_put_contents($f, "<?php {$pad}return function() { return '$val'; };{$pad}\n");
 	if (function_exists('opcache_invalidate')) {
 		opcache_invalidate($f, true);
 	}
@@ -29,3 +32,5 @@ unlink($f);
 --EXPECT--
 FIRST
 SECOND
+THIRD
+FINAL
