@@ -20,6 +20,11 @@
 
 #include "parallel.h"
 
+#if PHP_VERSION_ID >= 80400
+#define XXH_INLINE_ALL 1
+#include "ext/hash/xxhash/xxhash.h"
+#endif
+
 static struct {
 	pthread_mutex_t mutex;
 	HashTable       functions;
@@ -38,8 +43,6 @@ static struct {
 #define PCM(e) PCG(memory).e
 
 #define PARALLEL_CACHE_CHUNK PARALLEL_PLATFORM_ALIGNED((1024 * 1024) * 8)
-#define PARALLEL_CACHE_FILE_HASH_OFFSET 1469598103934665603ULL
-#define PARALLEL_CACHE_FILE_HASH_PRIME 1099511628211ULL
 
 #if PHP_VERSION_ID < 80200
 #define PARALLEL_CACHE_STATICS_PARAM , bool statics
@@ -95,10 +98,11 @@ static zend_always_inline void *php_parallel_cache_copy_mem(void *source, zend_l
 #if PHP_VERSION_ID >= 80400
 static zend_always_inline uint64_t php_parallel_cache_file_hash(const zend_op_array *source)
 { /* {{{ */
-	FILE    *file;
-	uint64_t hash = PARALLEL_CACHE_FILE_HASH_OFFSET;
-	char     buffer[4096];
-	size_t   read;
+	FILE         *file;
+	/* Keep the streaming state and read buffer within the original 4 KiB. */
+	XXH64_state_t hash;
+	char          buffer[4096 - sizeof(hash)];
+	size_t        read;
 
 	if (!source->filename) {
 		return 0;
@@ -109,18 +113,14 @@ static zend_always_inline uint64_t php_parallel_cache_file_hash(const zend_op_ar
 		return 0;
 	}
 
+	XXH64_reset(&hash, 0);
 	while ((read = fread(buffer, 1, sizeof(buffer), file)) > 0) {
-		char *it = buffer, *end = buffer + read;
-
-		while (it < end) {
-			hash ^= (unsigned char)*it++;
-			hash *= PARALLEL_CACHE_FILE_HASH_PRIME;
-		}
+		XXH64_update(&hash, buffer, read);
 	}
 
 	fclose(file);
 
-	return hash;
+	return XXH64_digest(&hash);
 } /* }}} */
 #endif
 
