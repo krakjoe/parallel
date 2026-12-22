@@ -487,7 +487,7 @@ static zend_always_inline zend_object *php_parallel_copy_closure_persistent(zend
 	return &copy->std;
 }
 
-static zend_always_inline void php_parallel_copy_closure_init_run_time_cache(zend_op_array *function)
+void php_parallel_copy_closure_init_run_time_cache(zend_op_array *function)
 {
 	void *rtc;
 
