@@ -473,12 +473,52 @@ static zend_always_inline void php_parallel_copy_closure_this_dtor(zend_closure_
 #endif
 }
 
+/* the class entries of the sender are freed with its runtime, so keep their names for the receiver */
+typedef struct _php_parallel_copy_closure_t {
+	zend_string   *scope;
+	zend_string   *called_scope;
+	zend_closure_t closure;
+} php_parallel_copy_closure_t;
+
+static zend_always_inline php_parallel_copy_closure_t *php_parallel_copy_closure_fetch(zend_object *o)
+{
+	return (php_parallel_copy_closure_t *)(((char *)o) - offsetof(php_parallel_copy_closure_t, closure));
+}
+
+static zend_always_inline zend_string *php_parallel_copy_closure_scope_name(zend_class_entry *scope)
+{
+	return scope ? php_parallel_copy_string_interned(scope->name) : NULL;
+}
+
+static zend_always_inline zend_class_entry *php_parallel_copy_closure_scope_lookup(zend_string *name)
+{
+	zend_class_entry *scope;
+
+	if (!name) {
+		return NULL;
+	}
+
+	scope = zend_lookup_class(name);
+
+	return scope ? scope : php_parallel_copy_type_unavailable_ce;
+}
+
 static zend_always_inline zend_object *php_parallel_copy_closure_persistent(zend_object *source)
 {
-	zend_closure_t *closure = (zend_closure_t *)source;
-	zend_closure_t *copy = (zend_closure_t *)php_parallel_copy_mem(source, sizeof(zend_closure_t), 1);
+	zend_closure_t              *closure = (zend_closure_t *)source;
+	php_parallel_copy_closure_t *persistent = pemalloc(sizeof(php_parallel_copy_closure_t), 1);
+	zend_closure_t              *copy = &persistent->closure;
+
+	memcpy(copy, closure, sizeof(zend_closure_t));
 
 	php_parallel_cache_closure(&closure->func, &copy->func);
+
+	/* the cached function keeps the scope of the first closure copied from it, so read the scope from the source */
+	persistent->scope = php_parallel_copy_closure_scope_name(closure->func.op_array.scope);
+	persistent->called_scope = php_parallel_copy_closure_scope_name(closure->called_scope);
+
+	copy->func.op_array.scope = NULL;
+	copy->called_scope = NULL;
 
 	GC_ADD_FLAGS(&copy->std, GC_IMMUTABLE);
 
@@ -523,12 +563,20 @@ static zend_always_inline zend_object *php_parallel_copy_closure_thread(zend_obj
 
 	zend_object_std_init(&copy->std, zend_ce_closure);
 
-	if (copy->called_scope && copy->called_scope->type == ZEND_USER_CLASS) {
-		copy->called_scope = php_parallel_copy_scope(copy->called_scope);
-	}
+	if (GC_FLAGS(source) & GC_IMMUTABLE) {
+		php_parallel_copy_closure_t *persistent = php_parallel_copy_closure_fetch(source);
 
-	if (scope && scope->type == ZEND_USER_CLASS) {
-		function->scope = php_parallel_copy_scope(scope);
+		copy->called_scope = php_parallel_copy_closure_scope_lookup(persistent->called_scope);
+		function->scope = php_parallel_copy_closure_scope_lookup(persistent->scope);
+	} else {
+		/* a closure nested deeper in a value on an unbuffered channel still belongs to the waiting sender */
+		if (copy->called_scope && copy->called_scope->type == ZEND_USER_CLASS) {
+			copy->called_scope = php_parallel_copy_scope(copy->called_scope);
+		}
+
+		if (scope && scope->type == ZEND_USER_CLASS) {
+			function->scope = php_parallel_copy_scope(scope);
+		}
 	}
 
 	if (function->static_variables) {
@@ -576,7 +624,7 @@ static zend_always_inline void php_parallel_copy_closure_dtor(zend_object *sourc
 
 	php_parallel_copy_closure_this_dtor(closure);
 
-	pefree(closure, 1);
+	pefree(php_parallel_copy_closure_fetch(source), 1);
 }
 
 static zend_always_inline zend_reference *php_parallel_copy_reference_persistent(zend_reference *source)
