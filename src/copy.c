@@ -755,6 +755,32 @@ static zend_always_inline php_parallel_copy_object_t *php_parallel_copy_object_f
 	return (php_parallel_copy_object_t *)(((char *)o) - offsetof(php_parallel_copy_object_t, std));
 }
 
+/* the hash of an object with declared and dynamic properties refers to the slots of the declared
+ * properties, the copy must refer to its own slots because those of the source may be freed first */
+static zend_always_inline HashTable *php_parallel_copy_object_properties(zend_object *source, zend_object *dest,
+                                                                         uint32_t count, bool persistent)
+{
+	HashTable *properties = php_parallel_copy_hash_ctor(source->properties, persistent);
+	Bucket    *property;
+
+	ZEND_HASH_FOREACH_BUCKET(properties, property)
+	{
+		if (Z_TYPE(property->val) == IS_INDIRECT) {
+			size_t slot = Z_INDIRECT(property->val) - source->properties_table;
+
+			if (slot < count) {
+				ZVAL_INDIRECT(&property->val, dest->properties_table + slot);
+			} else {
+				/* the class of the copy does not declare it */
+				zend_hash_del_bucket(properties, property);
+			}
+		}
+	}
+	ZEND_HASH_FOREACH_END();
+
+	return properties;
+}
+
 static zend_always_inline zend_object *php_parallel_copy_object_persistent(zend_object *source)
 {
 	php_parallel_copy_object_t *copy;
@@ -802,7 +828,7 @@ static zend_always_inline zend_object *php_parallel_copy_object_persistent(zend_
 	}
 
 	if (dest->properties) {
-		dest->properties = php_parallel_copy_hash_ctor(source->properties, 1);
+		dest->properties = php_parallel_copy_object_properties(source, dest, copy->count, 1);
 	}
 
 	php_parallel_copy_context_end(context, restore);
@@ -852,7 +878,8 @@ static zend_always_inline zend_object *php_parallel_copy_object_thread(zend_obje
 	}
 
 	if (source->properties) {
-		dest->properties = php_parallel_copy_hash_ctor(source->properties, 0);
+		dest->properties = php_parallel_copy_object_properties(
+		    source, dest, MIN(copy->count, (uint32_t)ce->default_properties_count), 0);
 	}
 
 	php_parallel_copy_context_end(context, restore);
