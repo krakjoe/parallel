@@ -5,6 +5,56 @@ To ease reproduction of test cases, development, and CI, parallel has adopted do
 
 parallel requires a ZTS build of PHP which is built as a separate environment upon which the testing environment relies.
 
+Pull Requests and Commit History
+=================================
+
+parallel uses squash merges. Individual commits within a pull request are part
+of the development and review process and do not become part of the permanent
+commit history. There is no need to squash commits or rewrite history during
+review. Prefer adding commits to address review feedback.
+
+Keep the pull request title and description up to date so that they can serve
+as the final commit message.
+
+AI-Assisted Contributions
+=========================
+
+AI-assisted development is welcome. Contributors may use AI tools to investigate
+problems, write code and tests, run benchmarks, and perform Git and GitHub
+operations with human approval.
+
+Contributors must review and understand their changes and take full
+responsibility for everything they submit. They must be able to explain the
+motivation, design decisions, and implications of their changes.
+
+Pull request descriptions must be written by the human contributor in their own
+words. Editing an AI-generated description does not satisfy this requirement.
+AI-assisted translation and proofreading of human-written text are permitted,
+provided they preserve the author's meaning and style.
+
+AI-generated text in other project communications must be clearly labelled and
+separated from human-written text.
+
+Substantial AI assistance must be disclosed in the pull request description,
+for example:
+
+    Assisted-by: OpenAI Codex
+
+AI agents must not take actions in the project's shared spaces without human
+approval.
+
+This policy is inspired by the
+[LLVM AI Tool Use Policy](https://llvm.org/docs/AIToolPolicy.html).
+
+Respecting Maintainer Time
+=========================
+
+Contributions should provide more value to the project than the effort required
+to review and maintain them. Performance improvements should address a
+demonstrated problem and explain their relevance to realistic workloads.
+Improvements in synthetic benchmarks alone do not necessarily justify
+additional complexity, maintenance costs, or correctness risks.
+
 Source Conventions
 ==================
 
