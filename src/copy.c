@@ -27,6 +27,11 @@ TSRM_TLS struct {
 	HashTable                    scope;
 	zval                         unavailable;
 	php_parallel_copy_context_t *context;
+	php_parallel_copy_context_t  root;
+	/* Borrowed pointers, cleared whenever the active copy context changes. */
+	struct {
+		zend_string *source, *copy;
+	} strings[2];
 } php_parallel_copy_globals;
 
 static struct {
@@ -101,6 +106,22 @@ static zend_always_inline zend_string *php_parallel_copy_string_ctor(zend_string
 {
 	if (ZSTR_IS_INTERNED(source)) {
 		return php_parallel_copy_string_interned(source);
+	}
+
+	/* A second reference often belongs to the caller retaining the input. */
+	if (UNEXPECTED(GC_REFCOUNT(source) > 2) && PCG(context) &&
+	    PCG(context)->direction ==
+	        (persistent ? PHP_PARALLEL_COPY_DIRECTION_PERSISTENT : PHP_PARALLEL_COPY_DIRECTION_THREAD)) {
+		for (uint32_t i = 0; i < 2; i++) {
+			if (PCG(strings)[i].source == source) {
+				return zend_string_copy(PCG(strings)[i].copy);
+			}
+		}
+
+		PCG(strings)[1] = PCG(strings)[0];
+		PCG(strings)[0].copy = php_parallel_copy_string_ex(source, persistent);
+		PCG(strings)[0].source = source;
+		return PCG(strings)[0].copy;
 	}
 
 	return php_parallel_copy_string_ex(source, persistent);
@@ -1047,8 +1068,14 @@ php_parallel_copy_context_t *php_parallel_copy_context_start(php_parallel_copy_d
 
 	*previous = PCG(context);
 
-	PCG(context) = (php_parallel_copy_context_t *)pemalloc(sizeof(php_parallel_copy_context_t), 1);
-	zend_hash_init(&PCG(context)->copied, 32, NULL, NULL, 1);
+	if (!PCG(context)) {
+		PCG(context) = &PCG(root);
+	} else {
+		PCG(context) = pemalloc(sizeof(php_parallel_copy_context_t), 1);
+		zend_hash_init(&PCG(context)->copied, 32, NULL, NULL, 1);
+	}
+
+	memset(PCG(strings), 0, sizeof(PCG(strings)));
 	PCG(context)->refcount = 1;
 	PCG(context)->direction = direction;
 
@@ -1077,8 +1104,18 @@ void php_parallel_copy_context_end(php_parallel_copy_context_t *context, php_par
 {
 
 	if (php_parallel_atomic_delref(&context->refcount) == 0) {
-		zend_hash_destroy(&context->copied);
-		pefree(context, 1);
+		memset(PCG(strings), 0, sizeof(PCG(strings)));
+
+		/* Reuse the outer table, but bound the capacity retained between copies. */
+		if (context != &PCG(root)) {
+			zend_hash_destroy(&context->copied);
+			pefree(context, 1);
+		} else if (context->copied.nTableSize <= 256) {
+			zend_hash_clean(&context->copied);
+		} else {
+			zend_hash_destroy(&context->copied);
+			zend_hash_init(&context->copied, 32, NULL, NULL, 1);
+		}
 	}
 
 	PCG(context) = previous;
@@ -1087,6 +1124,7 @@ void php_parallel_copy_context_end(php_parallel_copy_context_t *context, php_par
 PHP_RINIT_FUNCTION(PARALLEL_COPY)
 {
 	zend_hash_init(&PCG(scope), 32, NULL, NULL, 0);
+	zend_hash_init(&PCG(root).copied, 32, NULL, NULL, 1);
 
 	PHP_RINIT(PARALLEL_CHECK)(INIT_FUNC_ARGS_PASSTHRU);
 	PHP_RINIT(PARALLEL_DEPENDENCIES)(INIT_FUNC_ARGS_PASSTHRU);
@@ -1100,6 +1138,7 @@ PHP_RINIT_FUNCTION(PARALLEL_COPY)
 
 PHP_RSHUTDOWN_FUNCTION(PARALLEL_COPY)
 {
+	zend_hash_destroy(&PCG(root).copied);
 	zend_hash_destroy(&PCG(scope));
 
 	PHP_RSHUTDOWN(PARALLEL_DEPENDENCIES)(INIT_FUNC_ARGS_PASSTHRU);
