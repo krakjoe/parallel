@@ -221,10 +221,13 @@ static zend_always_inline HashTable *php_parallel_copy_hash_persistent_inline(
 	}
 
 #if PHP_VERSION_ID >= 80200
-	// if array is packed, copy it as packed
 	if (HT_IS_PACKED(ht)) {
+		// Keep the smallest power of two that covers all used slots, including holes.
+		while (ht->nTableSize > HT_MIN_SIZE && ht->nNumUsed <= ht->nTableSize / 2) {
+			ht->nTableSize /= 2;
+		}
 		HT_SET_DATA_ADDR(ht, php_parallel_copy_memory_func(HT_GET_DATA_ADDR(source),
-		                                                   HT_PACKED_SIZE_EX(source->nTableSize, HT_MIN_MASK)));
+		                                                   HT_PACKED_SIZE_EX(ht->nTableSize, HT_MIN_MASK)));
 
 		for (idx = 0; idx < ht->nNumUsed; idx++) {
 			zval *zv = ht->arPacked + idx;
