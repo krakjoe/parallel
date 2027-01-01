@@ -76,15 +76,9 @@ static zend_always_inline uint64_t php_parallel_events_poll_now(void)
 #endif
 }
 
-static zend_always_inline php_parallel_events_poll_t *php_parallel_events_poll_init(php_parallel_events_t *events)
+static zend_always_inline void php_parallel_events_poll_init(php_parallel_events_t      *events,
+                                                             php_parallel_events_poll_t *poll)
 {
-	php_parallel_events_poll_t *poll;
-
-	if (zend_hash_num_elements(&events->targets) == 0) {
-		return NULL;
-	}
-
-	poll = (php_parallel_events_poll_t *)pecalloc(1, sizeof(php_parallel_events_poll_t), 1);
 #ifndef _WIN32
 	poll->native = true;
 #endif
@@ -96,14 +90,8 @@ static zend_always_inline php_parallel_events_poll_t *php_parallel_events_poll_i
 	if (!Z_ISUNDEF(events->blocker)) {
 		zend_fcall_info_init(&events->blocker, 0, &poll->block.fci, &poll->block.fcc, NULL, NULL);
 		poll->block.fci.retval = &poll->block.ival;
-	} else {
-		memset(&poll->block, 0, sizeof(poll->block));
 	}
-
-	return poll;
 }
-
-static zend_always_inline void php_parallel_events_poll_free(php_parallel_events_poll_t *poll) { pefree(poll, 1); }
 
 static zend_always_inline void php_parallel_events_poll_unlock(php_parallel_events_poll_t *poll)
 {
@@ -116,12 +104,6 @@ static zend_always_inline void php_parallel_events_poll_unlock(php_parallel_even
 
 		php_parallel_future_unlock(future);
 	}
-}
-
-static zend_always_inline void php_parallel_events_poll_end(php_parallel_events_poll_t *poll)
-{
-	php_parallel_events_poll_unlock(poll);
-	php_parallel_events_poll_free(poll);
 }
 
 static zend_always_inline bool php_parallel_events_poll_expired(php_parallel_events_poll_t *poll,
@@ -408,17 +390,18 @@ static zend_always_inline bool php_parallel_events_poll_future(php_parallel_even
 
 void php_parallel_events_poll(php_parallel_events_t *events, zval *retval)
 {
-	php_parallel_events_poll_t *poll;
-
-	if (!(poll = php_parallel_events_poll_init(events))) {
+	if (zend_hash_num_elements(&events->targets) == 0) {
 		ZVAL_NULL(retval);
 		return;
 	}
 
+	php_parallel_events_poll_t storage = {0}, *poll = &storage;
+
+	php_parallel_events_poll_init(events, poll);
+
 	do {
 		if (!php_parallel_events_poll_begin(events, &poll->state)) {
 			if (!events->blocking) {
-				php_parallel_events_poll_free(poll);
 				return;
 			}
 
@@ -427,14 +410,12 @@ void php_parallel_events_poll(php_parallel_events_t *events, zval *retval)
 
 				if (zend_is_true(&poll->block.ival)) {
 					zval_ptr_dtor(&poll->block.ival);
-					php_parallel_events_poll_free(poll);
 					return;
 				}
 
 				zval_ptr_dtor(&poll->block.ival);
 
 				if (php_parallel_events_poll_expired(poll, events)) {
-					php_parallel_events_poll_free(poll);
 					return;
 				}
 
@@ -442,7 +423,6 @@ void php_parallel_events_poll(php_parallel_events_t *events, zval *retval)
 			}
 
 			if (!php_parallel_events_poll_wait(poll, events)) {
-				php_parallel_events_poll_free(poll);
 				return;
 			}
 
@@ -459,10 +439,9 @@ void php_parallel_events_poll(php_parallel_events_t *events, zval *retval)
 			}
 		}
 
-		/* Unlock but don't free - we're continuing the loop */
 		php_parallel_events_poll_unlock(poll);
 	} while (1);
 
-	php_parallel_events_poll_end(poll);
+	php_parallel_events_poll_unlock(poll);
 }
 #endif
